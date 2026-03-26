@@ -1,0 +1,37 @@
+{
+    "version": "1.0",
+    "timestamp": "2026-03-14T00:00:00Z",
+    "asset": "ASSET_X",
+    "keywords": {
+        "inflación sube": {
+            "action": "SELL",
+            "confidence": 0.85,
+            "impact_expected": -1.5
+        },
+        "inflación baja": {
+            "action": "BUY",
+            "confidence": 0.9,
+            "impact_expected": 2.0
+        },
+        "recorte de tasas": {
+            "action": "BUY",
+            "confidence": 0.95,
+            "impact_expected": 3.5
+        },
+        "escalada de tensiones": {
+            "action": "SELL",
+            "confidence": 0.75,
+            "impact_expected": -2.0
+        },
+        "récord": {
+            "action": "BUY",
+            "confidence": 0.6,
+            "impact_expected": 1.0
+        },
+        "pérdidas": {
+            "action": "SELL",
+            "confidence": 0.8,
+            "impact_expected": -2.5
+        }
+    }
+}

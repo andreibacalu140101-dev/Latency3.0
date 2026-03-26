@@ -1,0 +1,7 @@
+ccxt==4.2.82
+pandas==2.2.1
+pyarrow==15.0.0
+transformers==4.38.2
+torch==2.2.1
+numpy==1.26.4
+MetaTrader5==5.0.45

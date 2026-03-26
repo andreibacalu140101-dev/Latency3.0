@@ -1,0 +1,85 @@
+version: '3.8'
+
+services:
+  # ====================================================
+  # INFLUXDB: Time-Series DB para analíticas HFT de ultra-resolución
+  # Guarda los ticks entrantes y latencias internas del bot.
+  # ====================================================
+  timeseries_db:
+    image: influxdb:2.7-alpine # Versión mínima
+    container_name: hft_influxdb
+    ports:
+      - "8086:8086"
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=admin
+      - DOCKER_INFLUXDB_INIT_PASSWORD=adminpassword
+      - DOCKER_INFLUXDB_INIT_ORG=HFT_Fund
+      - DOCKER_INFLUXDB_INIT_BUCKET=latency_metrics
+    restart: always
+    # Conectado a la red Custom de Docker para resolución DNS interna sin NAT Penalty
+    networks:
+      - hft_core_net
+
+  # ====================================================
+  # CEREBRO LENTO: Generador Estadístico de Reglas Offline (Python)
+  # Funciona como un CronJob pesado de Análisis Científico.
+  # ====================================================
+  slow_brain:
+    build:
+      context: ./slow_brain
+      dockerfile: Dockerfile
+    container_name: hft_slow_brain
+    # Le pasamos un volumen compartido (El disco duro local mapeado a ambos)
+    # Así exporta el rules.json para que el Matcher lo consuma.
+    volumes:
+      - shared_rules:/app/fast_brain/
+      - ./slow_brain/data_lake/btc_usdt_1m.parquet:/app/data_lake/btc_usdt_1m.parquet # Montura del parquet
+    networks:
+      - hft_core_net
+    depends_on:
+      - timeseries_db
+    # Reservar CPU para no estrangular al Cerebro Rápido
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+
+  # ====================================================
+  # CEREBRO RÁPIDO: Rust Latency Matcher (C-Level)
+  # Corre en Distroless (sin OS overhead) compartiendo Network Namespace (Host Mode).
+  # ====================================================
+  fast_brain:
+    build:
+      context: ./fast_brain/rust_matcher
+      dockerfile: Dockerfile
+    container_name: hft_fast_brain
+    volumes:
+      - shared_rules:/rules_dir/
+    environment:
+      - RULES_PATH=/rules_dir/rules.json
+      # El matcher reportará sus nanosegundos (10^-9 sec) a InfluxDB por UDP idealmente
+      - Metrics_URL=timeseries_db:8086
+    # Host Mode: Bypass completo del Docker Bridge/NAT overhead.
+    # El contenedor Rust habla directo con la Tarjeta Física ENI de AWS.
+    network_mode: "host" 
+    # Privilegiado para sysctls o pining del Kernel (CPU Affinity taskset).
+    privileged: true 
+    restart: always
+    deploy:
+      resources:
+        reservations:
+          # Pin/Dedicar 1 core físico exclusivo al hilo caliente del Hot Path (Isolcpus en el Host)
+          # Esto evita context-switching en Linux.
+          cpus: '1.0' 
+
+volumes:
+  influxdb_data:
+  shared_rules:
+
+networks:
+  hft_core_net:
+    driver: bridge
