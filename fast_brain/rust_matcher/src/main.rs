@@ -22,11 +22,7 @@ struct RulesFile {
     keywords: HashMap<String, RuleInput>,
 }
 
-#[derive(Deserialize)]
-struct IncomingEvent<'a> {
-    #[serde(borrow)]
-    headline: &'a str,
-}
+
 
 #[derive(Clone, Copy)]
 struct CompiledRule {
@@ -42,6 +38,7 @@ struct FastMatcher {
     capital_override: f64,
     max_exposure: f64,
     mmap: Option<Mmap>, // IPC Reader
+    zmq_socket: zmq::Socket,
 }
 
 impl FastMatcher {
@@ -75,6 +72,10 @@ impl FastMatcher {
             None
         };
 
+        let ctx = zmq::Context::new();
+        let zmq_socket = ctx.socket(zmq::PUSH).expect("Fallo creando socket PUSH ZMQ");
+        zmq_socket.connect("tcp://127.0.0.1:5555").expect("Fallo conectando PUSH socket ZMQ a puerto 5555");
+
         Self {
             automaton: ac,
             rules: compiled_rules,
@@ -82,6 +83,7 @@ impl FastMatcher {
             capital_override: 100_000.0, // Default
             max_exposure: 0.05,
             mmap,
+            zmq_socket,
         }
     }
 
@@ -151,34 +153,37 @@ impl FastMatcher {
 
         let t0 = Instant::now();
 
-        let event: IncomingEvent = match serde_json::from_str(msg_text) {
-            Ok(ev) => ev,
-            Err(_) => return,
+        // Acelerador de JSON: Buscador rápido lineal de bytes para extraer "headline" sin parsearlo
+        let headline_idx = match msg_text.find("\"headline\":\"") {
+            Some(idx) => idx + 12,
+            None => return,
         };
+        let after_headline = &msg_text[headline_idx..];
+        let headline_end_idx = match after_headline.find('"') {
+            Some(idx) => idx,
+            None => return,
+        };
+        let headline = &after_headline[..headline_end_idx];
 
-        if let Some(mat) = self.automaton.find(event.headline) {
+        if let Some(mat) = self.automaton.find(headline) {
             let rule = unsafe { self.rules.get_unchecked(mat.pattern().as_usize()) };
             let size = self.calculate_position_size(rule.confidence, rule.impact_expected);
 
             if size > 0.0 {
-                let mut tcp_buffer_sim = [0u8; 64];
-                let mut cursor = std::io::Cursor::new(&mut tcp_buffer_sim[..]);
-                let action_str = if rule.is_buy { "BUY" } else { "SELL" };
+                // Conversión de tamaño en USD a lotes estándar de Forex (1 lote = 100,000 uds)
+                let lots = size / 100_000.0;
+                let action = if rule.is_buy { 0 } else { 1 };
+                let max_slippage = 3;
                 
-                let _ = write!(
-                    &mut cursor,
-                    "ORDER|{}|{}|{:.2}\n",
-                    action_str, self.asset, size
-                );
+                let payload = format!("{}|{}|{:.2}|{}", self.asset, action, lots, max_slippage);
+                
+                let _ = self.zmq_socket.send(&payload, 0);
                 
                 let t_end = t0.elapsed();
                 let nanos = t_end.as_nanos();
                 
-                let filled_length = cursor.position() as usize;
-                let payload = std::str::from_utf8(&tcp_buffer_sim[..filled_length]).unwrap_or("");
-                
-                println!("[RUST] MATCH! Latencia Core (JSON -> Memoria -> Orden): {} ns ({} µs) | Msg Red: {}", 
-                         nanos, nanos as f64 / 1000.0, payload.trim_end());
+                println!("[RUST] MATCH! Latencia Core (Regex -> Memoria -> ZMQ): {} ns ({} µs) | Msg Red: {}", 
+                         nanos, nanos as f64 / 1000.0, payload);
             }
         }
     }
