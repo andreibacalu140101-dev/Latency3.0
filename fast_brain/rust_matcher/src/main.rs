@@ -175,15 +175,28 @@ impl FastMatcher {
                 let action = if rule.is_buy { 0 } else { 1 };
                 let max_slippage = 3;
                 
-                let payload = format!("{}|{}|{:.2}|{}", self.asset, action, lots, max_slippage);
+                // 1. Usamos un buffer pre-alocado en el Stack (Caché L1) para no pedir RAM al OS (Zero-Allocation)
+                let mut tcp_buffer_sim = [0u8; 64];
+                let mut cursor = std::io::Cursor::new(&mut tcp_buffer_sim[..]);
                 
-                let _ = self.zmq_socket.send(&payload, 0);
+                // 2. Escribimos directamente en bytes
+                let _ = write!(
+                    &mut cursor,
+                    "{}|{}|{:.2}|{}",
+                    self.asset, action, lots, max_slippage
+                );
+                
+                let filled_length = cursor.position() as usize;
+                
+                // 3. Enviamos con DONTWAIT para garantizar latencia O(1) sin bloqueos
+                let _ = self.zmq_socket.send(&tcp_buffer_sim[..filled_length], zmq::DONTWAIT);
                 
                 let t_end = t0.elapsed();
                 let nanos = t_end.as_nanos();
                 
+                let payload_str = std::str::from_utf8(&tcp_buffer_sim[..filled_length]).unwrap_or("");
                 println!("[RUST] MATCH! Latencia Core (Regex -> Memoria -> ZMQ): {} ns ({} µs) | Msg Red: {}", 
-                         nanos, nanos as f64 / 1000.0, payload);
+                         nanos, nanos as f64 / 1000.0, payload_str);
             }
         }
     }
