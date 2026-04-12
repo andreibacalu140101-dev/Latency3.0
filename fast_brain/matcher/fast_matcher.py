@@ -49,7 +49,10 @@ class FastMatcher:
     def process_event(self, message_str: str, t0: int):
         try:
             event = json.loads(message_str)
-            headline = event.get('headline', '').lower()
+            if not isinstance(event, dict):
+                return  # Ignorar JSON válido pero no-objeto (null, array, scalar)
+            headline = event.get('headline', '') or ''
+            headline = headline.lower() if isinstance(headline, str) else ''
             event_timestamp = event.get('timestamp_ms')
             
             # Buscar coincidencia (Match) en O(1) si es dict exacto, 
